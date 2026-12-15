@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CookCode: a coding agent built on a replayable event log</title>
+<meta name="description" content="CookCode is a terminal coding agent in Python. Every run is an append-only JSONL event log, so sessions resume, fork and replay byte for byte.">
+<meta property="og:title" content="CookCode">
+<meta property="og:description" content="A terminal coding agent built around a replayable event log. Resume, fork, byte-exact replay, a permission gate, 7 providers.">
+<meta property="og:image" content="/assets/demo-poster.png">
+<link rel="icon" href="/assets/cookcode-logo.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="page">
+
+<header class="hero">
+  <div class="brand">
+    <img src="/assets/cookcode-logo.svg" alt="" width="44" height="44">
+    <span>CookCode</span>
+  </div>
+  <h1>A terminal coding agent where every run is a log you can replay.</h1>
+  <p class="lede">CookCode is a coding agent harness I built from scratch in Python. Every model request, tool call, approval and retry goes into an append-only JSONL event log. The prompt is rebuilt from that log on every step, so any session can be resumed after a crash, forked at any event, and replayed to prove the model saw exactly what the log says it saw.</p>
+  <div class="cta">
+    <a class="btn primary" href="https://github.com/abhilashHQ/CookCode">View on GitHub</a>
+    <a class="btn" href="https://github.com/abhilashHQ/CookCode/tree/main/docs/decisions">Read the 55 decision records</a>
+  </div>
+  <ul class="facts">
+    <li><b>1,120</b> tests</li>
+    <li><b>pyright</b> strict</li>
+    <li><b>ruff</b> + CI on every push</li>
+    <li><b>7</b> providers</li>
+    <li><b>55</b> ADRs</li>
+  </ul>
+</header>
+
+<section id="demo">
+  <p class="eyebrow">Demo</p>
+  <h2>Plan, approve, edit, verify, replay</h2>
+  <figure class="term">
+    <img src="/assets/demo.gif" alt="CookCode in plan mode reads a small repo, is denied a python command by the gate, proposes a plan, gets approved into auto-edit, fixes slug.py, runs the tests, then cookcode replay verifies every request hash." loading="eager">
+  </figure>
+  <p class="muted small">Real run, free-tier NVIDIA NIM (<code>minimaxai/minimax-m3.1-flash</code>), sped up. Plan mode denies <code>python</code> because it is not on the read-only allowlist. After the plan is approved the agent edits <code>slug.py</code>, asks before running the tests, and <code>cookcode replay</code> rebuilds all 9 requests from the log and matches every hash.</p>
+</section>
+
+<section id="log">
+  <p class="eyebrow">Architecture</p>
+  <h2>The log is the source of truth</h2>
+  <div class="col">
+    <p>A session is one JSONL file. Each line is a typed event with a sequence number: <code>run_started</code>, <code>model_request_started</code>, streamed items, <code>tool_call_started</code>, <code>approval_resolved</code>, <code>mode_changed</code>, <code>session_finished</code>. Nothing else holds state. The context builder is a pure function of the events before a request.</p>
+  </div>
+  <div class="grid3">
+    <article class="card">
+      <h3>Resume</h3>
+      <p><code>cookcode resume &lt;id&gt;</code> reopens the log. A repair pass closes out any tool call that never got a result, then the loop continues. Provider and model carry over from the session's recorded config.</p>
+    </article>
+    <article class="card">
+      <h3>Fork</h3>
+      <p><code>cookcode fork &lt;id&gt; --at SEQ</code> copies the raw bytes of the log prefix into a new session, published atomically with a hard link. Cutting between a call and its result is allowed: rewinding and crash recovery are the same operation.</p>
+    </article>
+    <article class="card">
+      <h3>Replay</h3>
+      <p><code>cookcode replay &lt;id&gt;</code> rebuilds every request from the log under the config in force at that point and compares its <code>items_sha256</code>. Any mismatch exits 1. Every test that resumes a session also replays it.</p>
+    </article>
+  </div>
+<pre class="code"><span class="c"># every request rebuilt from the log, hashed, compared</span>
+$ cookcode replay 399869b84af143abbc8b27f0aa5bac5c
+38f31cc159564cb9b77d62caa5b0c577   2 items  ~1418 tokens  match
+f8dbee96f53a4d1fa09ccec4ca03c344   7 items  ~1740 tokens  match
+...
+e0c8dda4556c46918d946b20c4e3deff  54 items  ~10627 tokens  match
+9 requests: 9 match, 0 mismatch, 0 unverified</pre>
+</section>
+
+<section id="crash">
+  <p class="eyebrow">Crash safety</p>
+  <h2>Crashes are boring</h2>
+  <div class="col stack">
+    <p>The writer appends through a raw <code>O_APPEND</code> descriptor and calls <code>fsync</code> once per tool call, on <code>tool_call_started</code>, so a tool's intent is on disk before the tool runs. Only the final line can be torn, and it is truncated on open. A complete line that does not parse raises an error with the file and line number instead of being skipped.</p>
+    <p>On resume, one rule decides what happened to calls that were in flight:</p>
+  </div>
+  <table>
+    <thead><tr><th>Call state at the crash</th><th>Result written on resume</th></tr></thead>
+    <tbody>
+      <tr><td>Never started</td><td><code>interrupted</code>, not executed</td></tr>
+      <tr><td>Started, read-only</td><td><code>interrupted</code>, safe to rerun</td></tr>
+      <tr><td>Started, mutating or external</td><td><code>unknown</code>, the model decides what to check</td></tr>
+    </tbody>
+  </table>
+  <p class="muted small col">A Ctrl-C takes the graceful path: the loop closes out the step itself and logs why it stopped, so the log needs no repair. A SIGKILL or power loss writes nothing and the repair pass applies the same rule. A fault-injection suite exercises both. See <a href="https://github.com/abhilashHQ/CookCode/blob/main/docs/decisions/0003-crash-safety-torn-tail-and-fsync-policy.md">0003</a> and <a href="https://github.com/abhilashHQ/CookCode/blob/main/docs/decisions/0011-interrupt-versus-crash-close-out.md">0011</a>.</p>
+</section>
+
+<section id="gate">
+  <p class="eyebrow">Permissions</p>
+  <h2>A pure permission gate with four modes</h2>
+  <div class="col">
+    <p>Every call goes through <code>decide(tool, args, cwd, root, mode, policy)</code>, a function with no I/O that returns allow, deny or ask. Bash is judged per subcommand by a quote-aware lexer, so <code>ls &amp;&amp; rm -rf x</code> does not slip through an <code>ls*</code> rule. Deny rules always win. Shift-Tab cycles the mode, and every change is a logged event.</p>
+  </div>
+  <div class="modes">
+    <div class="mode"><code>plan</code><p>Read-only tools and an allowlist of read-only shell commands. <code>exit_plan</code> sends the plan for review: approve into ask or auto-edit, or reply with feedback.</p></div>
+    <div class="mode"><code>ask</code><p>Default. Reads run, everything else asks with a numbered menu.</p></div>
+    <div class="mode"><code>auto-edit</code><p>Reads and file edits inside the workspace run. Bash and paths outside the workspace ask.</p></div>
+    <div class="mode"><code>yolo</code><p>Everything runs. Meant for containers.</p></div>
+  </div>
+  <p class="muted small col">The gate is defense in depth and the docs say so: deny rules are text matches, and interpreter one-liners are not closed. See <a href="https://github.com/abhilashHQ/CookCode/blob/main/docs/decisions/0018-permission-gate.md">0018</a> and <a href="https://github.com/abhilashHQ/CookCode/blob/main/docs/decisions/0051-plan-mode.md">0051</a>.</p>
+</section>
+
+<section id="providers">
+  <p class="eyebrow">Providers</p>
+  <h2>Seven providers, one streaming transport</h2>
+  <ul class="chips">
+    <li>NVIDIA NIM</li><li>OpenRouter</li><li>Gemini (native)</li><li>Ollama</li><li>llama.cpp</li><li>LM Studio</li><li>vLLM</li>
+  </ul>
+  <div class="col">
+    <p>Retries are logged as events with a 429 wait budget. Gemini thought signatures replay across turns, and switching providers mid-session drops reasoning the new provider cannot accept and counts what was dropped. Local servers need no key: startup discovery picks the served model and reads the context window the server actually loaded.</p>
+  </div>
+</section>
+
+<section id="more">
+  <p class="eyebrow">Also in the box</p>
+  <h2>Everything past the core is behind a flag</h2>
+  <div class="grid3">
+    <article class="card"><h3>Headless mode</h3><p><code>cookcode -p "..." --json</code> writes one JSON event per line with a versioned schema, for scripts and CI.</p></article>
+    <article class="card"><h3>Context strategies</h3><p><code>raw</code>, <code>mask</code>, <code>mask_batched</code>, <code>summarize</code>, <code>hybrid</code>. Summaries are logged, so replay never calls a model.</p></article>
+    <article class="card"><h3>Sub-agents and memory</h3><p>A <code>task</code> tool runs a child agent in its own context. Memory is a notes file or SQLite FTS5 facts with file-hash staleness.</p></article>
+    <article class="card"><h3>Hooks, skills, MCP</h3><p>Shell hooks get the event as JSON on stdin. MCP tool schemas are deferred and loaded on demand.</p></article>
+    <article class="card"><h3>Eval stack</h3><p>A 24-task local suite plus memory pairs, replayed offline from cassettes, with bootstrap CIs and paired MDE.</p></article>
+    <article class="card"><h3>Terminal-Bench adapter</h3><p>The same loop runs inside Harbor task containers through one exec interface.</p></article>
+  </div>
+</section>
+
+<section id="results">
+  <p class="eyebrow">Measured</p>
+  <h2>Numbers, with their error bars</h2>
+  <div class="col">
+    <p>Terminal-Bench 2.0 slice, 10 tasks x 5 attempts, free-tier NIM, same model and 50-turn cap for both agents:</p>
+  </div>
+  <table>
+    <thead><tr><th>Agent</th><th>Score</th><th>95% CI</th></tr></thead>
+    <tbody>
+      <tr><td>CookCode</td><td>0.80</td><td>0.60 to 0.94</td></tr>
+      <tr><td>Terminus 2</td><td>0.76</td><td>0.54 to 0.96</td></tr>
+    </tbody>
+  </table>
+  <p class="muted small col">The gap is well inside the confidence intervals and below the paired minimum detectable effect (about 0.20), so the two are statistically indistinguishable on this slice. Method in <a href="https://github.com/abhilashHQ/CookCode/blob/main/docs/decisions/0036-terminal-bench-slice-and-protocol.md">0036</a> and <a href="https://github.com/abhilashHQ/CookCode/blob/main/docs/decisions/0037-stats-and-variance-method.md">0037</a>.</p>
+  <div class="col">
+    <p>Context strategies, counterfactual over the same 50 trajectories (794 requests, no API calls): plain masking cut input tokens 40% but broke the prompt cache and cost more than doing nothing. Batched masking kept most of the saving and came out slightly cheaper than raw on effective input. Full ablations, including the features that changed nothing, are in the <a href="https://github.com/abhilashHQ/CookCode#results">README</a>.</p>
+  </div>
+</section>
+
+<section id="eng">
+  <p class="eyebrow">Engineering</p>
+  <h2>How it is built</h2>
+  <ul class="list col">
+    <li><b>1,120 tests</b> in about 35 seconds. Provider tests replay recorded HTTP traffic from cassettes, so CI needs no keys.</li>
+    <li><b>pyright strict</b> and <b>ruff</b> over <code>src</code> and <code>tests</code>, run in GitHub Actions on every push.</li>
+    <li>An import-boundary test keeps the agent package from importing concrete tools.</li>
+    <li><b>55 decision records</b>, each with the options rejected and what would change the call, plus a walkthrough per milestone (M0 to M12).</li>
+  </ul>
+  <div class="cta">
+    <a class="btn primary" href="https://github.com/abhilashHQ/CookCode">Source</a>
+    <a class="btn" href="https://github.com/abhilashHQ/CookCode/tree/main/docs/decisions">Decision records</a>
+    <a class="btn" href="https://github.com/abhilashHQ/CookCode/tree/main/docs/walkthroughs">Walkthroughs</a>
+  </div>
+</section>
+
+<section id="start">
+  <p class="eyebrow">Try it</p>
+  <h2>Quickstart</h2>
+<pre class="code">git clone https://github.com/abhilashHQ/CookCode.git
+cd CookCode && uv sync
+export NVIDIA_API_KEY=...          <span class="c"># or a local llama.cpp / Ollama server, no key</span>
+uv run cookcode --mode plan</pre>
+  <p class="muted small">Python 3.12+, Linux or WSL.</p>
+</section>
+
+<footer>
+  <span>CookCode, built by Abhilash, 2026.</span>
+  <a href="https://github.com/abhilashHQ/CookCode">github.com/abhilashHQ/CookCode</a>
+</footer>
+
+</div>
+</body>
+</html>
