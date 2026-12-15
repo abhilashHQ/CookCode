@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/abhilash2429/CookCode/actions/workflows/ci.yml"><img src="https://github.com/abhilash2429/CookCode/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/abhilashHQ/CookCode/actions/workflows/ci.yml"><img src="https://github.com/abhilashHQ/CookCode/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/python-3.12%2B-3776ab" alt="Python 3.12+">
   <img src="https://img.shields.io/badge/types-pyright%20strict-2f6fdb" alt="pyright strict">
   <img src="https://img.shields.io/badge/lint-ruff-d7ff64" alt="ruff">
@@ -19,6 +19,7 @@
 </p>
 
 <p align="center">
+  <a href="https://cookcode-gamma.vercel.app"><strong>Live site</strong></a> ·
   <a href="#quickstart">Quickstart</a> ·
   <a href="#features">Features</a> ·
   <a href="#results">Results</a> ·
@@ -27,6 +28,12 @@
   <a href="#architecture">Architecture</a> ·
   <a href="docs/decisions/">Design decisions</a>
 </p>
+
+<p align="center">
+  <img src="docs/assets/demo.gif" alt="CookCode in plan mode investigates a failing test, gets its plan approved into auto-edit, fixes slug.py, runs the tests, then cookcode replay matches every request hash" width="820">
+</p>
+
+<p align="center"><sub>Real run on free-tier NVIDIA NIM (<code>minimaxai/minimax-m3.1-flash</code>), sped up. Plan mode, approval into auto-edit, the fix, then <code>cookcode replay</code> rebuilding all 9 requests from the log.</sub></p>
 
 ---
 
@@ -37,14 +44,14 @@ Most agent harnesses are hard to reason about after the fact: the prompt was ass
 - **The log is the source of truth.** Every model request, streamed item, tool call, approval and retry is an event in an append-only JSONL log. The context builder is a pure function of that log.
 - **Replay is exact.** `cookcode replay <session>` rebuilds every request from the log and checks its items hash. Suite cassettes replay whole agent runs offline in seconds.
 - **Crashes are boring.** A crash mid-tool-call is repaired on resume: read-only calls rerun, and mutating calls are reported as `unknown` so the model decides.
-- **Decisions are written down.** 54 decision records explain what was chosen, what was rejected, and what would change the call.
+- **Decisions are written down.** 55 decision records explain what was chosen, what was rejected, and what would change the call.
 
 ## Quickstart
 
 CookCode needs Python 3.12+ and [uv](https://docs.astral.sh/uv/). It runs on Linux and WSL.
 
 ```bash
-git clone https://github.com/abhilash2429/CookCode.git
+git clone https://github.com/abhilashHQ/CookCode.git
 cd CookCode
 uv sync
 ```
